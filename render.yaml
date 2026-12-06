@@ -1,0 +1,38 @@
+services:
+  - type: web
+    name: team-bsr-code-studio-api
+    runtime: python
+    rootDir: backend
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: APP_ENV
+        value: production
+      - key: AI_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SANDBOX_MODE
+        value: subprocess
+      - key: SANDBOX_TIMEOUT_SECONDS
+        value: "20"
+      - key: CORS_ORIGINS
+        value: http://localhost:5173,http://127.0.0.1:5173
+      - key: CORS_ORIGIN_REGEX
+        value: https://.*\.vercel\.app
+      - key: DATABASE_URL
+        fromDatabase:
+          name: team-bsr-code-studio-db
+          property: connectionString
+
+databases:
+  - name: team-bsr-code-studio-db
+    plan: free
+    databaseName: team_bsr_studio
+    user: team_bsr_user

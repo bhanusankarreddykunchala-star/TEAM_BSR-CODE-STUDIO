@@ -128,6 +128,7 @@ def run_repository_analyst(
 
     ai_mode = "demo"
     model_used = "deterministic-ast-analyst"
+    fallback_reason: Optional[str] = None
     architecture_summary = (
         f"[DEMO MODE - Deterministic AST Analysis] Repository '{repo.name}' uses {static['primary_language']} "
         f"across {static['total_files']} files ({static['total_lines']} lines), containing "
@@ -161,7 +162,8 @@ def run_repository_analyst(
             ai_mode = "gemini"
             model_used = res["model_used"]
         except Exception as exc:
-            logger.warning("Gemini Repository Analyst fallback to deterministic AST: %s", exc)
+            fallback_reason = str(exc)[:180]
+            logger.warning("Gemini Repository Analyst fallback to deterministic AST: %s", fallback_reason)
 
     repo.summary = architecture_summary
     report = AnalysisReport(
@@ -200,6 +202,7 @@ def run_repository_analyst(
             "primary_language": repo.primary_language,
             "total_files": repo.total_files,
             "opportunities_found": len(opportunities),
+            **({"fallback_reason": fallback_reason} if fallback_reason else {}),
         },
     )
     db.commit()
@@ -377,6 +380,7 @@ def run_task_architect(
 
     ai_mode = "demo"
     model_used = "deterministic-task-architect"
+    fallback_reason: Optional[str] = None
     task_specs: List[Dict[str, Any]] = []
 
     if config.effective_mode == "gemini":
@@ -403,7 +407,8 @@ def run_task_architect(
                 ai_mode = "gemini"
                 model_used = res["model_used"]
         except Exception as exc:
-            logger.warning("Gemini Task Architect fallback to deterministic mode: %s", exc)
+            fallback_reason = str(exc)[:180]
+            logger.warning("Gemini Task Architect fallback to deterministic mode: %s", fallback_reason)
 
     if not task_specs:
         task_specs = _build_demo_tasks_from_repo(repo, files, report)[:count]
@@ -442,7 +447,11 @@ def run_task_architect(
         model_used=model_used,
         duration_ms=duration_ms,
         input_payload={"repository": repo.name, "requested_count": count},
-        output_payload={"generated_task_ids": [t.id for t in created], "count": len(created)},
+        output_payload={
+            "generated_task_ids": [t.id for t in created],
+            "count": len(created),
+            **({"fallback_reason": fallback_reason} if fallback_reason else {}),
+        },
     )
     db.commit()
     for t in created:
@@ -643,6 +652,7 @@ def run_solution_engineer(
     repo_dir = Path(repo.local_path)
     ai_mode = "demo"
     model_used = "deterministic-solution-engineer"
+    fallback_reason: Optional[str] = None
     solution_data: Optional[Dict[str, Any]] = None
 
     if config.effective_mode == "gemini":
@@ -689,7 +699,8 @@ def run_solution_engineer(
                     ai_mode = "gemini"
                     model_used = res["model_used"]
         except Exception as exc:
-            logger.warning("Gemini Solution Engineer fallback to deterministic mode: %s", exc)
+            fallback_reason = str(exc)[:180]
+            logger.warning("Gemini Solution Engineer fallback to deterministic mode: %s", fallback_reason)
 
     if solution_data is None:
         solution_data = _demo_solution_for_task(repo, task)
@@ -720,7 +731,11 @@ def run_solution_engineer(
         model_used=model_used,
         duration_ms=duration_ms,
         input_payload={"task_id": task.id, "target_files": task.target_files_json},
-        output_payload={"solution_id": solution.id, "files_modified": len(solution.modified_files_json)},
+        output_payload={
+            "solution_id": solution.id,
+            "files_modified": len(solution.modified_files_json),
+            **({"fallback_reason": fallback_reason} if fallback_reason else {}),
+        },
     )
     db.commit()
     db.refresh(solution)
@@ -934,6 +949,7 @@ def run_test_engineer(
 
     ai_mode = "demo"
     model_used = "deterministic-test-engineer"
+    fallback_reason: Optional[str] = None
     test_specs: List[Dict[str, str]] = []
 
     if config.effective_mode == "gemini":
@@ -960,7 +976,8 @@ def run_test_engineer(
                 ai_mode = "gemini"
                 model_used = res["model_used"]
         except Exception as exc:
-            logger.warning("Gemini Test Engineer fallback to deterministic mode: %s", exc)
+            fallback_reason = str(exc)[:180]
+            logger.warning("Gemini Test Engineer fallback to deterministic mode: %s", fallback_reason)
 
     if not test_specs:
         test_specs = _demo_tests_for_task(repo, task)
@@ -995,7 +1012,11 @@ def run_test_engineer(
         model_used=model_used,
         duration_ms=duration_ms,
         input_payload={"task_id": task.id},
-        output_payload={"test_case_count": len(created), "files": [t.file_path for t in created]},
+        output_payload={
+            "test_case_count": len(created),
+            "files": [t.file_path for t in created],
+            **({"fallback_reason": fallback_reason} if fallback_reason else {}),
+        },
     )
     db.commit()
     for tc in created:
@@ -1080,6 +1101,38 @@ def run_validation_engineer(
         f"{passed} passed, {sandbox_res['failed_tests']} failed. Pass rate: {pass_rate}%."
     )
 
+    val_ai_mode = "sandbox"
+    val_model_used = sandbox_res["sandbox_engine"]
+    val_fallback_reason: Optional[str] = None
+    config = get_ai_runtime_config(db)
+    if config.effective_mode == "gemini":
+        prompt = (
+            "Summarize this real sandbox pytest execution against the task acceptance criteria. "
+            "Do NOT alter pass/fail status. Return JSON: {\"summary\": str, \"criteria_notes\": [str]}.\n\n"
+            f"Task: {task.title}\nAcceptance Criteria: {json.dumps(task.acceptance_criteria_json)}\n"
+            f"Status: {overall_status} ({passed}/{total} passed, {pass_rate}%)\n"
+            f"Stdout:\n{sandbox_res['stdout'][:2500]}\nStderr:\n{sandbox_res['stderr'][:1000]}"
+        )
+        try:
+            res = call_gemini_json(
+                prompt=prompt,
+                system_instruction="You are Agent 5: Validation Engineer. Explain real pytest results concisely.",
+                config=config,
+            )
+            data = res["data"]
+            if isinstance(data.get("summary"), str) and data["summary"].strip():
+                summary = f"{summary} {data['summary'].strip()}"
+            notes_list = data.get("criteria_notes")
+            if isinstance(notes_list, list):
+                for idx, note in enumerate(notes_list):
+                    if idx < len(criteria_results) and isinstance(note, str) and note.strip():
+                        criteria_results[idx]["evidence"] = f"{criteria_results[idx]['evidence']} · {note.strip()[:140]}"
+            val_ai_mode = "gemini"
+            val_model_used = f"{res['model_used']}+{sandbox_res['sandbox_engine']}"
+        except Exception as exc:
+            val_fallback_reason = str(exc)[:180]
+            logger.warning("Gemini Validation Engineer analysis fallback: %s", val_fallback_reason)
+
     report = ValidationReport(
         task_id=task.id,
         execution_id=execution.id,
@@ -1102,8 +1155,8 @@ def run_validation_engineer(
         repository_id=repo.id,
         task_id=task.id,
         pipeline_run_id=pipeline_run_id,
-        ai_mode="sandbox",
-        model_used=sandbox_res["sandbox_engine"],
+        ai_mode=val_ai_mode,
+        model_used=val_model_used,
         duration_ms=duration_ms,
         input_payload={"task_id": task.id, "test_case_count": len(test_cases)},
         output_payload={
@@ -1111,6 +1164,7 @@ def run_validation_engineer(
             "validation_report_id": report.id,
             "status": overall_status,
             "pass_rate": pass_rate,
+            **({"fallback_reason": val_fallback_reason} if val_fallback_reason else {}),
         },
     )
     db.commit()
@@ -1208,6 +1262,7 @@ def run_quality_auditor(
 
     ai_mode = "demo"
     model_used = "deterministic-quality-auditor"
+    fallback_reason: Optional[str] = None
     summary = (
         f"[DEMO MODE - Measurable Rubric] Overall quality score computed from target grounding, "
         f"criteria specificity, calibration, and sandbox pass rate."
@@ -1237,7 +1292,8 @@ def run_quality_auditor(
             ai_mode = "gemini"
             model_used = res["model_used"]
         except Exception as exc:
-            logger.warning("Gemini Quality Auditor fallback to deterministic rubric: %s", exc)
+            fallback_reason = str(exc)[:180]
+            logger.warning("Gemini Quality Auditor fallback to deterministic rubric: %s", fallback_reason)
 
     overall_score = round(
         0.25 * realism_score
@@ -1281,7 +1337,12 @@ def run_quality_auditor(
         model_used=model_used,
         duration_ms=duration_ms,
         input_payload={"task_id": task.id},
-        output_payload={"audit_id": audit.id, "overall_score": overall_score, "verdict": verdict},
+        output_payload={
+            "audit_id": audit.id,
+            "overall_score": overall_score,
+            "verdict": verdict,
+            **({"fallback_reason": fallback_reason} if fallback_reason else {}),
+        },
     )
     db.commit()
     db.refresh(audit)

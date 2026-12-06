@@ -88,3 +88,23 @@ def test_individual_agents_and_file_workspace():
     assert len(client.get("/api/v1/validations").json()) >= 1
     assert len(client.get("/api/v1/audits").json()) >= 1
     assert len(client.get("/api/v1/exports").json()) >= 1
+
+
+def test_database_url_normalization_and_gemini_error_redaction():
+    from app.core.config import Settings
+    from app.services.ai_provider import AIRuntimeConfig, _redact_error, test_gemini_connection
+
+    s1 = Settings(database_url="postgres://user:pass@host:5432/db")
+    assert s1.normalized_database_url == "postgresql+psycopg://user:pass@host:5432/db"
+    s2 = Settings(database_url="postgresql://user:pass@host:5432/db")
+    assert s2.normalized_database_url == "postgresql+psycopg://user:pass@host:5432/db"
+
+    redacted = _redact_error(RuntimeError("Bad key AIzaSySecret1234567890abcdef in request"))
+    assert "AIzaSySecret" not in redacted
+    assert "AIza***REDACTED***" in redacted
+
+    res = test_gemini_connection(
+        AIRuntimeConfig(provider="gemini", effective_mode="demo", api_key="", model="gemini-2.5-flash", has_api_key=False)
+    )
+    assert res["connected"] is False
+    assert "GEMINI_API_KEY is missing" in res["message"]

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
-from sqlalchemy import desc
+from sqlalchemy import desc, text
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
@@ -227,8 +227,14 @@ def _serialize_task(db: Session, task: GeneratedTask, include_children: bool = F
 def health_check(db: Session = Depends(get_db)) -> Dict[str, Any]:
     settings = get_settings()
     ai_cfg = get_ai_runtime_config(db)
+    db_connected = False
+    try:
+        db.execute(text("SELECT 1"))
+        db_connected = True
+    except Exception as exc:
+        logger.error("Database health check failed: %s", exc)
     return {
-        "status": "healthy",
+        "status": "healthy" if db_connected else "degraded",
         "app_name": settings.app_name,
         "version": settings.app_version,
         "ai_mode": ai_cfg.effective_mode,
@@ -236,7 +242,8 @@ def health_check(db: Session = Depends(get_db)) -> Dict[str, Any]:
         "gemini_model": ai_cfg.model,
         "has_gemini_key": ai_cfg.has_api_key,
         "docker_available": is_docker_available(),
-        "database_dialect": "sqlite" if settings.database_url.startswith("sqlite") else "postgresql",
+        "db_connected": db_connected,
+        "database_dialect": "sqlite" if settings.normalized_database_url.startswith("sqlite") else "postgresql",
     }
 
 
@@ -667,6 +674,11 @@ def download_export(export_id: str, db: Session = Depends(get_db)) -> FileRespon
     if not row:
         raise HTTPException(status_code=404, detail="Export artifact not found.")
     path = Path(row.file_path)
+    if not path.is_file() and row.task_id:
+        task = db.query(GeneratedTask).filter_by(id=row.task_id).first()
+        if task:
+            regenerated = create_benchmark_export(db, task, export_format=row.export_format)
+            path = Path(regenerated.file_path)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Export file missing on disk.")
     return FileResponse(path=str(path), filename=row.file_name, media_type="application/octet-stream")

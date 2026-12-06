@@ -1,8 +1,9 @@
 """FastAPI application entrypoint for TEAM_BSR CODE STUDIO."""
 
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.routes import router
 from app.core.config import get_settings
@@ -34,10 +35,19 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex or None,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    detail = "Internal server error." if settings.app_env == "production" else f"Internal server error: {str(exc)[:180]}"
+    return JSONResponse(status_code=500, content={"detail": detail})
+
 
 app.include_router(router)
 

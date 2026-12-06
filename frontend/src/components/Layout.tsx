@@ -21,6 +21,7 @@ import {
   UploadCloud,
   X,
 } from 'lucide-react';
+import { BACKEND_ORIGIN } from '../services/api';
 import type { Repository, SystemHealth } from '../types/studio';
 import { ModeBadge } from './StatusBadges';
 
@@ -203,7 +204,7 @@ export function Layout({ health, repos, selectedRepoId, onSelectRepo, children }
 
           <div className="flex items-center gap-3 text-xs">
             <a
-              href="http://127.0.0.1:8000/docs"
+              href={`${BACKEND_ORIGIN}/docs`}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 px-2.5 py-1.5 text-slate-300 hover:border-cyan-500/50 hover:text-white transition"

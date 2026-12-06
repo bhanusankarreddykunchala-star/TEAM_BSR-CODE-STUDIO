@@ -118,14 +118,32 @@ def call_gemini_json(
     }
 
 
+def _redact_error(exc: Exception) -> str:
+    """Return a concise error message with any accidental API key strings redacted."""
+    msg = re.sub(r"AIza[0-9A-Za-z\-_]{10,}", "AIza***REDACTED***", str(exc))
+    return msg[:220]
+
+
 def test_gemini_connection(config: AIRuntimeConfig) -> Dict[str, Any]:
     """Verify Gemini API connectivity using a minimal prompt."""
     if not config.api_key:
+        msg = (
+            "AI_PROVIDER is set to 'gemini', but GEMINI_API_KEY is missing. Falling back to explicit DEMO MODE."
+            if config.provider == "gemini"
+            else "No GEMINI_API_KEY configured. Running in explicit DEMO MODE."
+        )
         return {
             "connected": False,
             "mode": "demo",
             "model": config.model,
-            "message": "No GEMINI_API_KEY configured. Running in explicit DEMO MODE.",
+            "message": msg,
+        }
+    if config.provider == "demo":
+        return {
+            "connected": False,
+            "mode": "demo",
+            "model": config.model,
+            "message": "AI_PROVIDER is explicitly set to 'demo'. Switch to 'auto' or 'gemini' to test live Gemini API.",
         }
     try:
         from google import genai
@@ -145,10 +163,18 @@ def test_gemini_connection(config: AIRuntimeConfig) -> Dict[str, Any]:
             "message": f"Connected to {config.model} ({(resp.text or 'OK').strip()[:40]}).",
         }
     except Exception as exc:
-        logger.warning("Gemini connection test failed: %s", exc)
+        safe_msg = _redact_error(exc)
+        logger.warning("Gemini connection test failed: %s", safe_msg)
+        lower = safe_msg.lower()
+        if "api_key" in lower or "api key" in lower or "401" in lower or "403" in lower or "permission" in lower:
+            hint = "Invalid or unauthorized GEMINI_API_KEY. Verify your key in Settings or backend/.env."
+        elif "429" in lower or "quota" in lower or "rate" in lower:
+            hint = "Gemini quota or rate limit exceeded. Falling back to DEMO MODE until quota resets."
+        else:
+            hint = f"Gemini connection failed: {safe_msg}"
         return {
             "connected": False,
             "mode": "demo",
             "model": config.model,
-            "message": f"Gemini connection failed: {str(exc)[:220]}",
+            "message": hint,
         }
